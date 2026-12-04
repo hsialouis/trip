@@ -1,5 +1,5 @@
 // 資料層：有 Firebase 設定就用 Firestore（多人即時同步），否則用本機示範模式。
-import { CONFIG } from "./config.js?v=202611161733";
+import { CONFIG } from "./config.js?v=202612040703";
 
 const FB = "https://www.gstatic.com/firebasejs/12.19.0/";
 export const COLS = ["stops", "wishes", "expenses", "tasks"];
@@ -25,10 +25,9 @@ async function firebaseStore() {
     db = fs.getFirestore(app);
   }
   const auth = au.getAuth(app);
-  await new Promise((resolve, reject) => {
-    const off = au.onAuthStateChanged(auth, u => { if (u) { off(); resolve(u); } });
-    au.signInAnonymously(auth).catch(e => { off(); reject(e); });
-  });
+  // 先等瀏覽器還原上次的登入（可能是擁有者的 Google 帳號），沒有才用匿名登入。
+  await auth.authStateReady();
+  if (!auth.currentUser) await au.signInAnonymously(auth);
 
   const tripRef = k => fs.doc(db, "trips", k);
   const colRef = (k, n) => fs.collection(db, "trips", k, n);
@@ -37,6 +36,18 @@ async function firebaseStore() {
 
   return {
     mode: "firebase",
+    // 擁有者：用 Google 登入的人。真正能不能建立旅行由 Firestore 規則的 UID 決定。
+    owner() {
+      const u = auth.currentUser;
+      return u && !u.isAnonymous ? { uid: u.uid, email: u.email || "" } : null;
+    },
+    async ownerSignIn() {
+      await au.signInWithPopup(auth, new au.GoogleAuthProvider());
+    },
+    async ownerSignOut() {
+      await au.signOut(auth);
+      await au.signInAnonymously(auth);
+    },
     async getTrip(k) {
       const s = await fs.getDoc(tripRef(k));
       return s.exists() ? withId(s) : null;
@@ -81,6 +92,7 @@ function localStore() {
   const clone = o => JSON.parse(JSON.stringify(o));
   return {
     mode: "local",
+    owner: () => ({ uid: "demo", email: "" }),
     async getTrip(k) { const t = T(k); return t ? Object.assign({ id: k }, clone(t.doc)) : null; },
     watchTrip(k, cb) { return listen(() => { const t = T(k); cb(t ? Object.assign({ id: k }, clone(t.doc)) : null); }); },
     watchCol(k, n, cb) {

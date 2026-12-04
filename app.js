@@ -1,7 +1,7 @@
-import { createStore, COLS } from "./store.js?v=202611161733";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202611161733";
-import { DEMO } from "./demo.js?v=202611161733";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202611161733";
+import { createStore, COLS } from "./store.js?v=202612040703";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040703";
+import { DEMO } from "./demo.js?v=202612040703";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040703";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -98,7 +98,7 @@ async function write(fn) {
   catch (e) {
     console.error(e);
     const c = e && e.code || "";
-    if (c.includes("permission-denied")) toast("沒有寫入權限：請確認 Firebase 規則與匿名登入已設定。");
+    if (c.includes("permission-denied")) toast(S.screen === "home" ? "只有擁有者能建立旅行。" : "沒有寫入權限：請確認 Firebase 規則與匿名登入已設定。");
     else if (c.includes("unavailable")) toast("目前離線，恢復連線後會自動同步。");
     else toast("儲存失敗，請稍後再試。");
     return false;
@@ -230,14 +230,20 @@ function viewHome() {
     field("j_code", "旅行代碼", inp("j_code", S.joinCode, 'required maxlength="12" autocapitalize="off" placeholder="例如 k7m2qa"'), "在朋友傳來的網址最後面，?t= 後面那串。") +
     field("j_pw", "旅行密碼", inp("j_pw", "", 'type="password" required autocomplete="off"')) +
     '<button class="btn primary block" type="submit">加入</button></form>';
-  h += '<div class="section-head"><h2>開一趟新旅行</h2></div><div class="card formcard"><p style="margin:0;color:var(--muted);font-size:14px">建立後會得到一個分享網址，把網址和密碼傳給同行的人就能一起編輯。</p><button class="btn block" data-act="trip-new">建立新旅行</button></div>';
+  const o = S.store && S.store.owner();
+  if (o) {
+    h += '<div class="section-head"><h2>開一趟新旅行</h2></div><div class="card formcard"><p style="margin:0;color:var(--muted);font-size:14px">建立後會得到一個分享網址，把網址和密碼傳給同行的人就能一起編輯。</p><button class="btn block" data-act="trip-new">建立新旅行</button></div>';
+    if (S.store.mode === "firebase") h += '<p class="ownerline">擁有者：' + esc(o.email) + '　<button class="linkbtn" data-act="owner-uid">複製 UID</button>　<button class="linkbtn" data-act="owner-out">登出</button></p>';
+  } else {
+    h += '<p class="ownerline"><button class="linkbtn" data-act="owner-in">擁有者登入</button></p>';
+  }
   return h;
 }
 function topbar() {
   const j = joined();
   return '<div class="topbar"><label for="tripsel" class="sr">切換旅行</label><select id="tripsel" data-change="trip">' +
     j.map(x => '<option value="' + esc(x.code) + '"' + (x.key === S.key ? " selected" : "") + ">" + esc(x.name || x.code) + "</option>").join("") +
-    '<option value="__home">＋ 建立或加入其他旅行</option></select><button class="btn" data-act="import">匯入計畫</button><button class="btn" data-act="share">分享</button></div>';
+    '<option value="__home">' + (S.store && S.store.owner() ? "＋ 建立或加入其他旅行" : "＋ 加入其他旅行") + '</option></select><button class="btn" data-act="import">匯入計畫</button><button class="btn" data-act="share">分享</button></div>';
 }
 function stub(t) {
   const s = parseD(t.start), e = parseD(t.end || t.start), now = parseD(todayISO());
@@ -828,6 +834,17 @@ document.addEventListener("click", async ev => {
     case "leave": { const c = S.trip && S.trip.code; closeSheet(); if (c) { forget(c); goHome(); toast("已從這台裝置移除，旅行資料仍保留給其他人。"); } break; }
     case "open": { const j = joined().find(x => x.code === id); if (j) { render.scrolled = false; openTrip(j.code, j.key); } break; }
     case "trip-new": tripForm(null); break;
+    case "owner-in":
+      el.disabled = true;
+      try { await S.store.ownerSignIn(); toast("已登入"); }
+      catch (e) {
+        console.error(e); const c = e && e.code || "";
+        if (c.includes("operation-not-allowed")) toast("Firebase 的 Google 登入還沒開啟。");
+        else if (!c.includes("popup-closed") && !c.includes("cancelled-popup")) toast("登入失敗，請稍後再試。");
+      }
+      render(); break;
+    case "owner-out": try { await S.store.ownerSignOut(); } catch (e) { console.error(e); } render(); break;
+    case "owner-uid": { const o = S.store.owner(); if (!o) return; try { await navigator.clipboard.writeText(o.uid); toast("已複製 UID：" + o.uid); } catch (e) { toast("UID：" + o.uid); } break; }
     case "trip-edit": tripForm(S.trip); break;
     case "share": shareSheet(S.trip.code, ""); break;
     case "import": importSheet(); break;

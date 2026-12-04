@@ -1,15 +1,25 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 只有擁有者能建立新旅行。貼到 Firebase 主控台前，把 OWNER_UID 換成你自己的 UID
+    // （網站首頁用 Google「擁有者登入」後，按「複製 UID」就能取得）。
+    function isOwner() {
+      return request.auth != null && request.auth.uid == 'OWNER_UID';
+    }
+
     // 每趟旅行的文件 ID 由「旅行代碼＋密碼」雜湊而成，不知道密碼就找不到。
     // 禁止列出所有旅行（list），只能用正確的 ID 直接讀取（get）。
+    // 同行的人用分享網址＋密碼加入後，照樣可以讀取和編輯。
     match /trips/{tripKey} {
-      allow get, create, update, delete: if request.auth != null && tripKey.size() == 64;
+      allow create: if isOwner() && tripKey.size() == 64;
+      allow get, update, delete: if request.auth != null && tripKey.size() == 64;
       allow list: if false;
 
+      // 只能寫進已經存在的旅行，避免繞過「只有擁有者能建立」。
       match /{sub}/{docId} {
         allow read, write: if request.auth != null
-          && sub in ['stops', 'wishes', 'expenses', 'tasks'];
+          && sub in ['stops', 'wishes', 'expenses', 'tasks']
+          && exists(/databases/$(database)/documents/trips/$(tripKey));
       }
     }
     match /{document=**} {
