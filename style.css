@@ -245,3 +245,13 @@ body{background-image:var(--pattern,none);background-size:150px 150px}
 .theme-swatches .sw{display:flex;gap:3px}.theme-swatches .sw i{width:16px;height:16px;border-radius:50%;border:1px solid rgba(0,0,0,.12);display:block}
 .section-head{flex-wrap:wrap}.seg button .num{opacity:.7;font-size:12px}
 .ownerline{text-align:center;margin:18px 0 6px;font-size:13px;color:var(--muted)}
+
+/* Google 地圖收藏匯入 */
+.tklists{max-height:340px;overflow:auto}
+.tkrow{flex-direction:column;gap:6px;padding:10px 12px}
+.field .tkname{display:flex;align-items:center;gap:8px;margin:0;font-size:15px;font-weight:700;color:var(--ink);cursor:pointer}
+.tkname input,.tkvis input{width:auto;margin:0}
+.tkname .num{color:var(--muted);font-weight:400;font-size:13px}
+.tkopts{display:flex;align-items:center;gap:10px;padding-left:24px;width:100%;box-sizing:border-box}
+.tkopts select{width:auto;flex:0 0 auto;padding:4px 8px}
+.field .tkvis{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--ink);cursor:pointer}

@@ -1,5 +1,5 @@
 // 資料層：有 Firebase 設定就用 Firestore（多人即時同步），否則用本機示範模式。
-import { CONFIG } from "./config.js?v=202612040737";
+import { CONFIG } from "./config.js?v=202612040819";
 
 const FB = "https://www.gstatic.com/firebasejs/12.19.0/";
 export const COLS = ["stops", "wishes", "expenses", "tasks"];
@@ -68,6 +68,24 @@ async function firebaseStore() {
     add: (k, n, d) => fs.addDoc(colRef(k, n), d),
     update: (k, n, id, d) => fs.updateDoc(docRef(k, n, id), d),
     del: (k, n, id) => fs.deleteDoc(docRef(k, n, id)),
+    // 大量寫入（例如匯入上千個地點）：每 400 筆一批，畫面只會更新幾次
+    async bulk(k, n, adds, updates, progress) {
+      const ops = adds.map(d => b => b.set(fs.doc(colRef(k, n)), d)).concat((updates || []).map(([id, d]) => b => b.update(docRef(k, n, id), d)));
+      for (let i = 0; i < ops.length; i += 400) {
+        const chunk = ops.slice(i, i + 400);
+        try {
+          const b = fs.writeBatch(db);
+          chunk.forEach(f => f(b));
+          await b.commit();
+        } catch (e) {
+          // 萬一整批被規則擋下（例如超過規則的讀取次數上限），改成一筆一筆寫
+          if (!String(e && e.code).includes("permission-denied")) throw e;
+          console.warn("batch fallback", e);
+          for (const f of chunk) { const b = fs.writeBatch(db); f(b); await b.commit(); }
+        }
+        progress && progress(Math.min(i + 400, ops.length), ops.length);
+      }
+    },
     vote: (k, id, name, on) =>
       fs.updateDoc(docRef(k, "wishes", id), { votes: on ? fs.arrayUnion(name) : fs.arrayRemove(name) }),
     deleteTrip,
@@ -121,6 +139,11 @@ function localStore() {
     async add(k, n, d) { const id = newId(); T(k).cols[n][id] = clone(d); save(); return { id }; },
     async update(k, n, id, d) { Object.assign(T(k).cols[n][id], clone(d)); save(); },
     async del(k, n, id) { delete T(k).cols[n][id]; save(); },
+    async bulk(k, n, adds, updates, progress) {
+      adds.forEach(d => { T(k).cols[n][newId()] = clone(d); });
+      (updates || []).forEach(([id, d]) => Object.assign(T(k).cols[n][id], clone(d)));
+      save(); progress && progress(adds.length + (updates || []).length, adds.length + (updates || []).length);
+    },
     async vote(k, id, name, on) {
       const w = T(k).cols.wishes[id]; const v = new Set(w.votes || []);
       if (on) v.add(name); else v.delete(name);

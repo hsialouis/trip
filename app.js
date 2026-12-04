@@ -1,11 +1,14 @@
-import { createStore, COLS } from "./store.js?v=202612040737";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040737";
-import { DEMO } from "./demo.js?v=202612040737";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040737";
+import { createStore, COLS } from "./store.js?v=202612040819";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040819";
+import { DEMO } from "./demo.js?v=202612040819";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040819";
+import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040819";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
 const kindOf = k => KINDS.find(x => x[0] === k) || KINDS[1];
+// 沒有出發日的旅行就是「口袋名單」：只有地點清單和地圖，沒有每日行程、分帳和行前清單
+const isPocket = t => !!t && !t.start;
 const MODES = ["步行", "地鐵／電車", "公車", "計程車", "開車", "高鐵／火車", "飛機", "船", "其他"];
 const TASKCATS = ["預訂", "證件", "打包", "其他"];
 const EXPCATS = ["交通", "住宿", "餐飲", "門票", "購物", "其他"];
@@ -208,8 +211,9 @@ function render() {
   if (S.screen === "loading") { top.innerHTML = '<div class="loading">正在打開旅行手帳…</div>'; view.innerHTML = ""; mapcard.hidden = true; return; }
   if (S.screen === "home") { top.innerHTML = banner + viewHome(); view.innerHTML = ""; mapcard.hidden = true; return; }
   const t = S.trip;
-  top.innerHTML = banner + topbar() + stub(t) +
-    '<nav class="tabs" aria-label="分頁">' + TABS.map(([k, l]) => '<a href="#' + k + '"' + (S.tab === k ? ' aria-current="page"' : "") + ">" + l + "</a>").join("") + "</nav>";
+  if (isPocket(t) && S.tab !== "food") S.tab = "food";
+  top.innerHTML = banner + topbar() + stub(t) + (isPocket(t) ? "" :
+    '<nav class="tabs" aria-label="分頁">' + TABS.map(([k, l]) => '<a href="#' + k + '"' + (S.tab === k ? ' aria-current="page"' : "") + ">" + l + "</a>").join("") + "</nav>");
   if (S.tab === "plan") { const days = tripDays(t); if (S.day === null || !days.includes(S.day)) { const td = todayISO(); S.day = days.includes(td) ? td : (days[0] !== undefined ? days[0] : ""); } }
   const showMap = S.tab === "plan" || S.tab === "food";
   mapcard.hidden = !showMap;
@@ -278,8 +282,9 @@ function stub(t) {
   return '<section class="stub" aria-label="旅行資訊"><div class="stub-main">' + cd +
     '<h1 class="dest">' + esc(t.destination || t.name || "未命名旅行") + "</h1>" +
     '<p class="tripname">' + esc(t.name || "") + (t.demo ? ' <span class="pill warn">範例</span>' : "") + "</p>" +
+    (isPocket(t) ? '<div class="meta"><span><b>口袋名單</b></span><span class="num">' + S.wishes.length + " 個地點</span><span class=\"num\">" + S.wishes.filter(w => w.done).length + " 個去過</span></div>" :
     '<div class="meta"><span><b class="num">' + (s ? md(t.start) + " – " + md(t.end || t.start) : "日期未定") + "</b></span>" + (days ? '<span class="num">' + days + " 天</span>" : "") +
-    '<span class="num">' + (t.members || []).length + " 人</span>" + (t.currency ? "<span>記帳：" + esc(t.currency) + "</span>" : "") + "</div>" +
+    '<span class="num">' + (t.members || []).length + " 人</span>" + (t.currency ? "<span>記帳：" + esc(t.currency) + "</span>" : "") + "</div>") +
     '</div><div class="stub-perf"></div><div class="stub-foot">' +
     '<div class="members">' + (t.members || []).map(x => '<span class="pill' + (x === m ? " on" : "") + '">' + esc(x) + "</span>").join("") + "</div>" +
     '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="me" for="mesel">我是</label><select id="mesel" data-change="me" style="width:auto"><option value="">選擇…</option>' +
@@ -332,7 +337,8 @@ function viewFood() {
   let h = '<div class="section-head"><div class="seg" role="group" aria-label="類別">' +
     KINDS.map(([k, l]) => '<button data-act="wishkind" data-id="' + k + '" aria-pressed="' + (S.wishKind === k) + '">' + l + ' <span class="num">' + count(k) + "</span></button>").join("") +
     '</div><button class="btn primary small" data-act="wish-new">＋ 新增</button></div>';
-  h += '<p style="color:var(--muted);font-size:13px;margin:-4px 0 10px">想去的地方先放這裡，大家 +1 投票，決定後按「排進行程」放到某一天。' + (m ? "" : "先在上方選「我是」才能 +1。") + "</p>";
+  const pocket = isPocket(S.trip);
+  h += '<p style="color:var(--muted);font-size:13px;margin:-4px 0 10px">' + (pocket ? "人在這一區時打開來看，去過就按右邊打勾。" : "想去的地方先放這裡，大家 +1 投票，決定後按「排進行程」放到某一天。" + (m ? "" : "先在上方選「我是」才能 +1。")) + "</p>";
   if (!list.length) return h + '<div class="card empty"><p>還沒有' + K[1] + '候選。</p><button class="btn" data-act="wish-new">新增一個</button></div>';
   h += '<ul class="rows card">' + list.map((w, i) => {
     const v = w.votes || []; const mine = m && v.includes(m); const k = kindOf(w.kind);
@@ -344,7 +350,7 @@ function viewFood() {
       '<span class="links">' + (hasPos(w) && mapsEnabled() ? '<button class="linkbtn" data-act="focus" data-id="' + esc(w.id) + '">在地圖上看</button>' : "") + ext(gPlace(w), "Google 地圖 ↗") + ext(aPlace(w), "Apple 地圖 ↗") +
       (/^https?:\/\//.test(w.url || "") ? ext(w.url, "來源 ↗") : "") + "</span></div>" +
       (v.length ? '<div class="voters">' + v.map(x => '<span class="pill">' + esc(x) + "</span>").join("") + "</div>" : "") +
-      '<div style="margin-top:8px"><button class="btn small" data-act="wish-plan" data-id="' + esc(w.id) + '">' + (w.plannedDate ? "再排一次" : "排進行程") + "</button></div></div>" +
+      (pocket ? "" : '<div style="margin-top:8px"><button class="btn small" data-act="wish-plan" data-id="' + esc(w.id) + '">' + (w.plannedDate ? "再排一次" : "排進行程") + "</button></div>") + "</div>" +
       '<div class="rowacts"><button class="check" data-act="wish-done" data-id="' + esc(w.id) + '" aria-pressed="' + (!!w.done) + '" aria-label="' + k[3] + '" title="' + k[3] + '"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></button>' +
       '<button class="btn ghost small" data-act="wish-edit" data-id="' + esc(w.id) + '">編輯</button></div></li>';
   }).join("") + "</ul>";
@@ -504,7 +510,8 @@ function tripForm(t) {
   openSheet(isNew ? "建立新旅行" : "編輯旅行",
     field("f_dest", "目的地", inp("f_dest", t.destination, 'required maxlength="40" placeholder="例如：京都"')) +
     field("f_name", "旅行名稱", inp("f_name", t.name, 'maxlength="60" placeholder="例如：京都賞楓 3 日"')) +
-    '<div class="two">' + field("f_start", "出發日", inp("f_start", t.start, 'type="date" required')) + field("f_end", "回程日", inp("f_end", t.end, 'type="date" required')) + "</div>" +
+    '<div class="two">' + field("f_start", "出發日", inp("f_start", t.start, 'type="date"')) + field("f_end", "回程日", inp("f_end", t.end, 'type="date"')) + "</div>" +
+    '<div style="margin-top:-6px;font-size:12px;color:var(--muted)">做「口袋名單」（例如台北想吃的店）就不要填日期：只會有地點清單和地圖，沒有每日行程和分帳。</div>' +
     field("f_members", "同行成員", inp("f_members", (t.members || []).join("、"), 'required placeholder="例如：Louis、小安、阿哲"'), "用頓號或逗號分隔。分帳和投票都用這份名單。") +
     '<div class="two">' + field("f_cur", "記帳幣別", inp("f_cur", t.currency || "TWD", 'maxlength="3" placeholder="JPY" style="text-transform:uppercase"'), "三碼代號，例如 JPY、KRW") +
     field("f_home", "換算成", inp("f_home", t.home || "TWD", 'maxlength="3" placeholder="TWD" style="text-transform:uppercase"')) + "</div>" +
@@ -513,7 +520,8 @@ function tripForm(t) {
       '<label><input type="radio" id="f_theme' + i + '" name="f_theme" value="' + k + '"' + ((t.theme || "") === k ? " checked" : "") + '><span class="sw">' + c.map(x => '<i style="background:' + x + '"></i>').join("") + "</span>" + l + "</label>").join("") + "</div></div>" +
     (isNew ? field("f_pw", "旅行密碼", inp("f_pw", "", 'required minlength="4" maxlength="40" autocomplete="new-password"'), "至少 4 個字。同行的人要用這組密碼加入，建立後無法更改，請記下來。") : ""),
     async fd => {
-      const start = fd.get("f_start"), end = fd.get("f_end") || start;
+      const start = fd.get("f_start") || "", end = start ? (fd.get("f_end") || start) : "";
+      if (!start && fd.get("f_end")) { toast("有回程日就要填出發日；口袋名單兩個都不填。"); return false; }
       if (end < start) { toast("回程日不能早於出發日。"); return false; }
       const members = splitNames(fd.get("f_members")); if (!members.length) { toast("請至少填一位成員。"); return false; }
       const data = {
@@ -526,7 +534,7 @@ function tripForm(t) {
         const code = newCode(); const key = await tripKey(code, pw);
         data.code = code; data.pw = pw; data.createdAt = Date.now();
         const ok = await write(() => S.store.setTrip(key, data));
-        if (ok) { remember(code, key, data.name || data.destination); S.tab = "plan"; history.replaceState(null, "", "#plan"); openTrip(code, key); setTimeout(() => shareSheet(code, pw), 400); }
+        if (ok) { remember(code, key, data.name || data.destination); S.tab = start ? "plan" : "food"; history.replaceState(null, "", "#" + S.tab); openTrip(code, key); setTimeout(() => shareSheet(code, pw), 400); }
         return ok;
       }
       return write(() => S.store.updateTrip(S.key, data));
@@ -728,6 +736,7 @@ function importSheet() {
     '<p style="margin:0;font-size:14px;color:var(--muted)">' +
     (ai ? "把行程、想去的店、待辦事項直接貼上（任何格式都可以），AI 會幫你拆成每日行程、候選清單和行前清單，確認後才會加入。" : "示範模式沒有 AI，只能貼上 JSON。") +
     "<br>Claude 整理好的 JSON 也貼在這裡。</p>" +
+    '<button type="button" class="btn block" data-act="takeout">從 Google 地圖收藏清單匯入（Takeout）</button>' +
     field("f_plan", "計畫內容", '<textarea id="f_plan" name="f_plan" rows="10" maxlength="20000" required placeholder="例如：&#10;Day1 10:30 到關西機場，搭 Haruka 到京都&#10;下午清水寺、二年坂&#10;晚上祇園吃飯（已訂 18:30）&#10;Day2 早上伏見稻荷…&#10;想吃：湯豆腐、抹茶聖代&#10;要訂：飯店、Haruka 車票" style="min-height:200px"></textarea>') +
     '<div id="importStatus" class="hint" style="font-size:13px;color:var(--muted)"></div>',
     async fd => {
@@ -777,6 +786,183 @@ function previewSheet(data) {
       if (ok) { toast("已匯入 " + counts.map(([k, l]) => l + " " + data[k].length).join("、")); if (data.stops.length) { const d = data.stops.find(x => x.date); if (d) S.day = d.date; S.tab = "plan"; history.replaceState(null, "", "#plan"); } }
       return ok;
     }, null, { saveLabel: "確認匯入", noFocus: true });
+}
+
+/* ---------- 從 Google 地圖收藏清單匯入（Google Takeout） ---------- */
+// Google 地圖是唯一的來源：重複匯入只會加新地點；出現在「去過」清單的地點會標成已完成，不會反過來取消。
+let TK = null;
+function takeoutSheet() {
+  TK = null;
+  openSheet("匯入 Google 地圖收藏",
+    '<p style="margin:0;font-size:14px;color:var(--muted)">選 Google Takeout 下載的 .zip（或裡面「Saved／已儲存」資料夾的 .csv）。檔案只在這台裝置讀取，不會上傳。' +
+    "勾選要放進這份清單的收藏，重複匯入只會加上新的地點。</p>" +
+    field("f_tk", "Takeout 檔案", '<input type="file" id="f_tk" accept=".zip,.csv,.json,application/zip" multiple>') +
+    '<div id="tkLists"></div>' +
+    (mapsEnabled() ? regionField() + '<div class="checks"><label><input type="checkbox" id="f_geo" name="f_geo" value="1" checked>自動在地圖上定位地點</label></div>' : "") +
+    '<div id="importStatus" class="hint" style="font-size:13px;color:var(--muted)"></div>',
+    async fd => {
+      if (!TK || !TK.length) { toast("請先選 Takeout 檔案。"); return false; }
+      const status = $("#importStatus");
+      return runTakeout(TK, fd, msg => { if (status) status.textContent = msg; });
+    }, null, { saveLabel: "匯入", noFocus: true });
+  $("#f_tk").addEventListener("change", async e => {
+    const box = $("#tkLists"), status = $("#importStatus");
+    status.textContent = "讀取中…"; box.innerHTML = "";
+    try { TK = await readTakeout([...e.target.files]); }
+    catch (err) { console.error(err); TK = null; status.textContent = ""; toast("讀不出這個檔案，請選 Takeout 的 .zip 或 .csv。"); return; }
+    status.textContent = "";
+    if (!TK.length) { toast("檔案裡沒有找到 Google 地圖收藏清單。匯出時要勾「Saved（已儲存）」。"); return; }
+    box.innerHTML = takeoutRows(TK);
+  });
+}
+function takeoutRows(lists) {
+  const t = S.trip || {};
+  const saved = new Map(((t.takeout && t.takeout.lists) || []).map(x => [x.name, x]));
+  const words = [t.destination, t.name].filter(Boolean).flatMap(s => String(s).split(/[\s,，、・／/]+/)).filter(w => w.length >= 2);
+  const anyMatch = lists.some(l => words.some(w => l.name.includes(w)));
+  return '<div class="field"><label>收藏清單（' + lists.length + '）</label><ul class="rows card tklists">' + lists.map((l, i) => {
+    const s = saved.get(l.name);
+    const on = s ? !!s.on : (anyMatch ? words.some(w => l.name.includes(w)) : true);
+    const kind = s ? s.kind : guessKind(l.name), vis = s ? !!s.visited : guessVisited(l.name);
+    return '<li class="row tkrow"><label class="tkname"><input type="checkbox" name="tk_on" value="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(l.name) + '</span><span class="num">' + l.places.length + "</span></label>" +
+      '<div class="tkopts"><select name="tk_kind_' + i + '" aria-label="' + esc(l.name) + ' 的類別">' + KINDS.map(([v, lb]) => '<option value="' + v + '"' + (v === kind ? " selected" : "") + ">" + lb + "</option>").join("") + "</select>" +
+      '<label class="tkvis"><input type="checkbox" name="tk_vis_' + i + '" value="1"' + (vis ? " checked" : "") + ">代表去過了</label></div></li>";
+  }).join("") + '</ul><div class="hint">勾過的設定會記在這份清單裡，下次匯入會沿用。</div></div>';
+}
+// 收藏清單按類型分（例如「想吃」混了各城市）時，只收目的地附近的地點
+function regionField() {
+  const t = S.trip || {}, tk = t.takeout || {};
+  const on = tk.region != null ? !!tk.region : !!t.destination;
+  const km = tk.km || 30;
+  return '<div class="field"><div class="checks"><label><input type="checkbox" id="f_region" name="f_region" value="1"' + (on ? " checked" : "") + (t.destination ? "" : " disabled") + ">只收「" + esc(t.destination || "目的地") + "」附近</label>" +
+    '<label>半徑 <input type="number" name="f_km" min="1" max="500" step="1" value="' + km + '" style="width:64px;padding:2px 6px"> 公里</label></div>' +
+    '<div class="hint">' + (t.destination ? "以目的地為中心，超過半徑的地點不會匯入。" : "這趟旅行沒填目的地，請先到「編輯旅行」填上。") + "每個地點第一次要先在地圖上找位置，之後會記在這台裝置。</div></div>";
+}
+const geoCache = {
+  get(k) { try { const v = JSON.parse(lsGet("geo:" + k) || "null"); return v && v.t > Date.now() - 180 * 864e5 ? v : null; } catch (e) { return null; } },
+  set(k, g) { lsSet("geo:" + k, JSON.stringify(Object.assign({ t: Date.now() }, g || { miss: 1 }))); }
+};
+// 用收藏網址解出的大約位置當搜尋偏好（沒有就不加偏好），避免連鎖店被「拉」到目的地附近的分店
+async function locateFree(p) {
+  const ck = p.gid || "n:" + p.name;
+  const c = geoCache.get(ck); if (c) return c.miss ? null : c;
+  let g = null;
+  try {
+    const list = await suggest(p.address ? p.name + " " + p.address : p.name, await newSession(), p.approx || null);
+    if (list.length) { const r = await resolvePlace(list[0].pred); g = { lat: r.lat, lng: r.lng, placeId: r.placeId, place: r.name + (r.address ? "（" + r.address + "）" : "") }; }
+  } catch (e) { console.warn("locate", p.name, e); return null; }
+  geoCache.set(ck, g);
+  return g;
+}
+async function destCenter(dest) {
+  const c = geoCache.get("dest:" + dest); if (c && !c.miss) return c;
+  const list = await suggest(dest, await newSession(), null);
+  if (!list.length) return null;
+  const r = await resolvePlace(list[0].pred);
+  const g = { lat: r.lat, lng: r.lng }; geoCache.set("dest:" + dest, g); return g;
+}
+function km(a, b) {
+  const R = 6371, d = x => x * Math.PI / 180;
+  const h = Math.sin(d(b.lat - a.lat) / 2) ** 2 + Math.cos(d(a.lat)) * Math.cos(d(b.lat)) * Math.sin(d(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+async function runTakeout(lists, fd, progress) {
+  const sel = new Set(fd.getAll("tk_on").map(Number));
+  const choice = lists.map((l, i) => ({ name: l.name, on: sel.has(i), kind: kindOf(fd.get("tk_kind_" + i))[0], visited: !!fd.get("tk_vis_" + i) }));
+  if (!sel.size) { toast("請至少勾一份收藏清單。"); return false; }
+  const geo = !!fd.get("f_geo");
+  const norm = s => String(s || "").trim().toLowerCase();
+  // 合併：同一個地點出現在多份清單時，類別用第一份，只要出現在任何「去過了」清單就算去過
+  const merged = new Map();
+  lists.forEach((l, i) => {
+    const c = choice[i]; if (!c.on) return;
+    for (const p of l.places) {
+      const k = p.key || "n:" + norm(p.name);
+      const m = merged.get(k);
+      if (m) {
+        m.done = m.done || c.visited; if (!m.lists.includes(l.name)) m.lists.push(l.name); if (!m.note && p.note) m.note = p.note;
+        if (m.lat == null && p.lat != null) Object.assign(m, { lat: p.lat, lng: p.lng, address: p.address || m.address });
+      } else merged.set(k, Object.assign({}, p, { gid: p.key, kind: c.kind, done: c.visited, lists: [l.name] }));
+    }
+  });
+  const byGid = new Map(), byUrl = new Map(), byName = new Map();
+  for (const w of S.wishes) {
+    const g = w.gid || placeKey(w.url); if (g) byGid.set(g, w);
+    if (w.url) byUrl.set(w.url, w);
+    byName.set(norm(w.name), w);
+  }
+  const key = S.key, me0 = me(), now = Date.now(), dest = S.trip.destination || "";
+  let added = 0, marked = 0, same = 0, far = 0, lost = 0;
+  const region = !!fd.get("f_region") && !!dest && mapsEnabled();
+  const radius = Math.min(500, Math.max(1, Number(fd.get("f_km")) || 30));
+  let add = [];
+  try {
+    // 1. 已經在清單裡的：只補「去過了」
+    const todo = [], ups = [];
+    for (const p of merged.values()) {
+      const old = (p.gid && byGid.get(p.gid)) || (p.url && byUrl.get(p.url)) || byName.get(norm(p.name));
+      if (!old) { todo.push(p); continue; }
+      if (p.done && !old.done) { ups.push([old.id, { done: true }]); marked++; }
+      else same++;
+    }
+    // 2. 只收附近：先用已知座標或網址裡的大約位置粗篩（不用查地圖），範圍內的再查精確位置
+    add = todo;
+    if (region) {
+      progress("找「" + dest + "」的位置…");
+      let center = null;
+      try { center = await destCenter(dest); } catch (e) { console.warn(e); }
+      if (!center) { progress(""); toast("找不到「" + dest + "」在地圖上的位置，請到「編輯旅行」把目的地寫清楚，或取消「只收附近」。"); return false; }
+      const near = todo.filter(p => {
+        const at = p.lat != null ? p : p.approx;
+        if (at && km(center, at) > radius + (p.lat != null ? 0 : 25)) { far++; return false; }
+        return true;
+      });
+      const need = near.filter(p => p.lat == null);
+      let n = 0;
+      await pool(need, 4, async p => {
+        const g = await locateFree(p);
+        if (g) Object.assign(p, { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place });
+        progress("找位置 " + (++n) + "/" + need.length + "：" + p.name);
+      });
+      add = near.filter(p => {
+        if (p.lat == null) { lost++; return false; }
+        if (km(center, p) > radius) { far++; return false; }
+        return true;
+      });
+    } else if (geo && mapsEnabled()) {
+      const need = todo.filter(p => p.lat == null);
+      let n = 0;
+      await pool(need, 4, async p => {
+        const g = await locateFree(p);
+        if (g) Object.assign(p, { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place });
+        progress("找位置 " + (++n) + "/" + need.length + "：" + p.name);
+      });
+    }
+    // 3. 寫進清單（一批一批寫，畫面不會每加一個就重畫一次）
+    const docs = add.map((p, i) => ({
+      kind: p.kind, name: p.name.slice(0, 80), note: p.note.slice(0, 600), url: /^https?:\/\//.test(p.url) ? p.url.slice(0, 500) : "",
+      place: p.place || p.address || "", lat: p.lat != null ? p.lat : null, lng: p.lng != null ? p.lng : null, placeId: p.placeId || "",
+      gid: p.gid || "", src: "Google 地圖：" + p.lists.join("、"), votes: me0 ? [me0] : [], done: p.done, by: me0, createdAt: now + i
+    }));
+    await S.store.bulk(key, "wishes", docs, ups, (n, total) => progress("寫入中 " + n + "/" + total));
+    added = docs.length;
+    const keep = ((S.trip.takeout && S.trip.takeout.lists) || []).filter(x => !choice.some(c => c.name === x.name));
+    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now, region: !!fd.get("f_region"), km: radius } });
+  } catch (e) {
+    console.error(e); progress("");
+    toast("匯入中途失敗，已加入的地點會保留。再匯入一次會從沒加到的繼續。");
+    return false;
+  }
+  toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : "") +
+    (far ? "，" + far + " 個不在這區" : "") + (lost ? "，" + lost + " 個找不到位置所以略過" : ""));
+  const k0 = add.find(p => p.kind); if (k0) S.wishKind = k0.kind;
+  S.tab = "food"; history.replaceState(null, "", "#food");
+  return true;
+}
+async function pool(items, n, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
 }
 
 // 地址或已含行政區的文字不加目的地；找不到時改用原文、再不加位置偏好重試
@@ -891,6 +1077,7 @@ document.addEventListener("click", async ev => {
     case "share": shareSheet(S.trip.code, S.trip.pw || ""); break;
     case "pw-reset": resetSheet(); break;
     case "import": importSheet(); break;
+    case "takeout": closeSheet(); takeoutSheet(); break;
     case "copy": { const u = $("#s_url"); try { await navigator.clipboard.writeText(u.value); toast("已複製網址"); } catch (e) { u.select(); toast("請長按選取後複製"); } break; }
     case "native-share": try { await navigator.share({ title: (S.trip && S.trip.name) || "旅行共編手帳", url: $("#s_url").value }); } catch (e) {} break;
     case "day": S.day = id; render(); break;
