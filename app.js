@@ -1,7 +1,8 @@
-import { createStore, COLS } from "./store.js?v=202612040737";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040737";
-import { DEMO } from "./demo.js?v=202612040737";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040737";
+import { createStore, COLS } from "./store.js?v=202612040753";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040753";
+import { DEMO } from "./demo.js?v=202612040753";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040753";
+import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040753";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -728,6 +729,7 @@ function importSheet() {
     '<p style="margin:0;font-size:14px;color:var(--muted)">' +
     (ai ? "把行程、想去的店、待辦事項直接貼上（任何格式都可以），AI 會幫你拆成每日行程、候選清單和行前清單，確認後才會加入。" : "示範模式沒有 AI，只能貼上 JSON。") +
     "<br>Claude 整理好的 JSON 也貼在這裡。</p>" +
+    '<button type="button" class="btn block" data-act="takeout">從 Google 地圖收藏清單匯入（Takeout）</button>' +
     field("f_plan", "計畫內容", '<textarea id="f_plan" name="f_plan" rows="10" maxlength="20000" required placeholder="例如：&#10;Day1 10:30 到關西機場，搭 Haruka 到京都&#10;下午清水寺、二年坂&#10;晚上祇園吃飯（已訂 18:30）&#10;Day2 早上伏見稻荷…&#10;想吃：湯豆腐、抹茶聖代&#10;要訂：飯店、Haruka 車票" style="min-height:200px"></textarea>') +
     '<div id="importStatus" class="hint" style="font-size:13px;color:var(--muted)"></div>',
     async fd => {
@@ -777,6 +779,107 @@ function previewSheet(data) {
       if (ok) { toast("已匯入 " + counts.map(([k, l]) => l + " " + data[k].length).join("、")); if (data.stops.length) { const d = data.stops.find(x => x.date); if (d) S.day = d.date; S.tab = "plan"; history.replaceState(null, "", "#plan"); } }
       return ok;
     }, null, { saveLabel: "確認匯入", noFocus: true });
+}
+
+/* ---------- 從 Google 地圖收藏清單匯入（Google Takeout） ---------- */
+// Google 地圖是唯一的來源：重複匯入只會加新地點；出現在「去過」清單的地點會標成已完成，不會反過來取消。
+let TK = null;
+function takeoutSheet() {
+  TK = null;
+  openSheet("匯入 Google 地圖收藏",
+    '<p style="margin:0;font-size:14px;color:var(--muted)">選 Google Takeout 下載的 .zip（或裡面「Saved／已儲存」資料夾的 .csv）。檔案只在這台裝置讀取，不會上傳。' +
+    "勾選要放進這份清單的收藏，重複匯入只會加上新的地點。</p>" +
+    field("f_tk", "Takeout 檔案", '<input type="file" id="f_tk" accept=".zip,.csv,.json,application/zip" multiple>') +
+    '<div id="tkLists"></div>' +
+    (mapsEnabled() ? '<div class="checks"><label><input type="checkbox" id="f_geo" name="f_geo" value="1" checked>自動在地圖上定位地點</label></div>' : "") +
+    '<div id="importStatus" class="hint" style="font-size:13px;color:var(--muted)"></div>',
+    async fd => {
+      if (!TK || !TK.length) { toast("請先選 Takeout 檔案。"); return false; }
+      const status = $("#importStatus");
+      return runTakeout(TK, fd, msg => { if (status) status.textContent = msg; });
+    }, null, { saveLabel: "匯入", noFocus: true });
+  $("#f_tk").addEventListener("change", async e => {
+    const box = $("#tkLists"), status = $("#importStatus");
+    status.textContent = "讀取中…"; box.innerHTML = "";
+    try { TK = await readTakeout([...e.target.files]); }
+    catch (err) { console.error(err); TK = null; status.textContent = ""; toast("讀不出這個檔案，請選 Takeout 的 .zip 或 .csv。"); return; }
+    status.textContent = "";
+    if (!TK.length) { toast("檔案裡沒有找到 Google 地圖收藏清單。匯出時要勾「Saved（已儲存）」。"); return; }
+    box.innerHTML = takeoutRows(TK);
+  });
+}
+function takeoutRows(lists) {
+  const t = S.trip || {};
+  const saved = new Map(((t.takeout && t.takeout.lists) || []).map(x => [x.name, x]));
+  const words = [t.destination, t.name].filter(Boolean).flatMap(s => String(s).split(/[\s,，、・／/]+/)).filter(w => w.length >= 2);
+  const anyMatch = lists.some(l => words.some(w => l.name.includes(w)));
+  return '<div class="field"><label>收藏清單（' + lists.length + '）</label><ul class="rows card tklists">' + lists.map((l, i) => {
+    const s = saved.get(l.name);
+    const on = s ? !!s.on : (anyMatch ? words.some(w => l.name.includes(w)) : lists.length === 1);
+    const kind = s ? s.kind : guessKind(l.name), vis = s ? !!s.visited : guessVisited(l.name);
+    return '<li class="row tkrow"><label class="tkname"><input type="checkbox" name="tk_on" value="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(l.name) + '</span><span class="num">' + l.places.length + "</span></label>" +
+      '<div class="tkopts"><select name="tk_kind_' + i + '" aria-label="' + esc(l.name) + ' 的類別">' + KINDS.map(([v, lb]) => '<option value="' + v + '"' + (v === kind ? " selected" : "") + ">" + lb + "</option>").join("") + "</select>" +
+      '<label class="tkvis"><input type="checkbox" name="tk_vis_' + i + '" value="1"' + (vis ? " checked" : "") + ">代表去過了</label></div></li>";
+  }).join("") + '</ul><div class="hint">勾過的設定會記在這份清單裡，下次匯入會沿用。</div></div>';
+}
+async function runTakeout(lists, fd, progress) {
+  const sel = new Set(fd.getAll("tk_on").map(Number));
+  const choice = lists.map((l, i) => ({ name: l.name, on: sel.has(i), kind: kindOf(fd.get("tk_kind_" + i))[0], visited: !!fd.get("tk_vis_" + i) }));
+  if (!sel.size) { toast("請至少勾一份收藏清單。"); return false; }
+  const geo = !!fd.get("f_geo");
+  const norm = s => String(s || "").trim().toLowerCase();
+  // 合併：同一個地點出現在多份清單時，類別用第一份，只要出現在任何「去過了」清單就算去過
+  const merged = new Map();
+  lists.forEach((l, i) => {
+    const c = choice[i]; if (!c.on) return;
+    for (const p of l.places) {
+      const k = p.key || "n:" + norm(p.name);
+      const m = merged.get(k);
+      if (m) { m.done = m.done || c.visited; if (!m.lists.includes(l.name)) m.lists.push(l.name); if (!m.note && p.note) m.note = p.note; }
+      else merged.set(k, Object.assign({}, p, { gid: p.key, kind: c.kind, done: c.visited, lists: [l.name] }));
+    }
+  });
+  const byGid = new Map(), byUrl = new Map(), byName = new Map();
+  for (const w of S.wishes) {
+    const g = w.gid || placeKey(w.url); if (g) byGid.set(g, w);
+    if (w.url) byUrl.set(w.url, w);
+    byName.set(norm(w.name), w);
+  }
+  const key = S.key, me0 = me(), now = Date.now(), dest = S.trip.destination || "";
+  let added = 0, marked = 0, same = 0, i = 0;
+  const all = [...merged.values()];
+  try {
+    for (const p of all) {
+      i++;
+      const old = (p.gid && byGid.get(p.gid)) || (p.url && byUrl.get(p.url)) || byName.get(norm(p.name));
+      if (old) {
+        if (p.done && !old.done) { progress("更新 " + i + "/" + all.length + "：" + p.name); await S.store.update(key, "wishes", old.id, { done: true }); marked++; }
+        else same++;
+        continue;
+      }
+      progress("加入中 " + i + "/" + all.length + "：" + p.name);
+      let pos = p.lat != null ? { lat: p.lat, lng: p.lng, placeId: "" } : {};
+      if (!pos.lat && geo && mapsEnabled()) {
+        try { const g = await geocode(p.address ? p.name + " " + p.address : p.name, dest, await newSession()); if (g) pos = { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place }; }
+        catch (e) { console.warn("geocode", p.name, e); }
+      }
+      await S.store.add(key, "wishes", Object.assign({ lat: null, lng: null, placeId: "", place: p.address || "" }, pos, {
+        kind: p.kind, name: p.name.slice(0, 80), note: p.note.slice(0, 600), url: /^https?:\/\//.test(p.url) ? p.url.slice(0, 500) : "",
+        gid: p.gid || "", src: "Google 地圖：" + p.lists.join("、"), votes: me0 ? [me0] : [], done: p.done, by: me0, createdAt: now + i
+      }));
+      added++;
+    }
+    const keep = ((S.trip.takeout && S.trip.takeout.lists) || []).filter(x => !choice.some(c => c.name === x.name));
+    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now } });
+  } catch (e) {
+    console.error(e); progress("");
+    toast("匯入中途失敗，已加入的地點會保留。再匯入一次會從沒加到的繼續。");
+    return false;
+  }
+  toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : ""));
+  const k0 = all.find(p => p.kind); if (k0) S.wishKind = k0.kind;
+  S.tab = "food"; history.replaceState(null, "", "#food");
+  return true;
 }
 
 // 地址或已含行政區的文字不加目的地；找不到時改用原文、再不加位置偏好重試
@@ -891,6 +994,7 @@ document.addEventListener("click", async ev => {
     case "share": shareSheet(S.trip.code, S.trip.pw || ""); break;
     case "pw-reset": resetSheet(); break;
     case "import": importSheet(); break;
+    case "takeout": closeSheet(); takeoutSheet(); break;
     case "copy": { const u = $("#s_url"); try { await navigator.clipboard.writeText(u.value); toast("已複製網址"); } catch (e) { u.select(); toast("請長按選取後複製"); } break; }
     case "native-share": try { await navigator.share({ title: (S.trip && S.trip.name) || "旅行共編手帳", url: $("#s_url").value }); } catch (e) {} break;
     case "day": S.day = id; render(); break;
