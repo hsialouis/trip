@@ -1,7 +1,7 @@
-import { createStore, COLS } from "./store.js?v=202612040703";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040703";
-import { DEMO } from "./demo.js?v=202612040703";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040703";
+import { createStore, COLS } from "./store.js?v=202612040734";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040734";
+import { DEMO } from "./demo.js?v=202612040734";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040734";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -154,7 +154,7 @@ function openTrip(code, key) {
 }
 function goHome() {
   subs.forEach(u => { try { u(); } catch (e) {} }); subs = [];
-  Object.assign(S, { key: null, trip: null, screen: "home" });
+  Object.assign(S, { key: null, trip: null, screen: "home", allTrips: null });
   const u = new URL(location.href); u.search = ""; history.replaceState(null, "", u);
   render();
 }
@@ -233,11 +233,31 @@ function viewHome() {
   const o = S.store && S.store.owner();
   if (o) {
     h += '<div class="section-head"><h2>開一趟新旅行</h2></div><div class="card formcard"><p style="margin:0;color:var(--muted);font-size:14px">建立後會得到一個分享網址，把網址和密碼傳給同行的人就能一起編輯。</p><button class="btn block" data-act="trip-new">建立新旅行</button></div>';
+    if (S.store.mode === "firebase") h += allTrips();
     if (S.store.mode === "firebase") h += '<p class="ownerline">擁有者：' + esc(o.email) + '　<button class="linkbtn" data-act="owner-uid">複製 UID</button>　<button class="linkbtn" data-act="owner-out">登出</button></p>';
   } else {
     h += '<p class="ownerline"><button class="linkbtn" data-act="owner-in">擁有者登入</button></p>';
   }
   return h;
+}
+// 擁有者專用：列出資料庫裡所有旅行，點了直接打開（不用密碼）。
+function allTrips() {
+  const A = S.allTrips;
+  if (!A) { loadAllTrips(); return '<div class="section-head"><h2>所有旅行</h2></div><p class="ownerline">載入中…</p>'; }
+  if (A.err) return '<div class="section-head"><h2>所有旅行</h2></div><p class="ownerline">' + esc(A.err) + '　<button class="linkbtn" data-act="all-reload">重試</button></p>';
+  const list = A.list.slice().sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  return '<div class="section-head"><h2>所有旅行（' + list.length + '）</h2></div>' + (list.length ? '<div class="tripcards">' + list.map(x =>
+    '<button class="card tripcard" data-act="open-any" data-id="' + esc(x.key) + '"><span><span class="n">' + esc(x.name || x.destination || x.code) + '</span><br><span class="s">代碼 ' + esc(x.code) + (x.start ? "・" + esc(x.start) : "") + '</span></span><span class="maplink">打開 →</span></button>').join("") + "</div>" : '<p class="ownerline">還沒有旅行。</p>');
+}
+async function loadAllTrips() {
+  if (loadAllTrips.busy) return; loadAllTrips.busy = true;
+  try { S.allTrips = { list: await S.store.listTrips() }; }
+  catch (e) {
+    console.error(e);
+    S.allTrips = { err: (e && e.code || "").includes("permission-denied") ? "還不能列出：請確認 Firestore 規則已換成新版並填入你的 UID。" : "載入失敗。" };
+  }
+  loadAllTrips.busy = false;
+  if (S.screen === "home") render();
 }
 function topbar() {
   const j = joined();
@@ -834,16 +854,18 @@ document.addEventListener("click", async ev => {
     case "leave": { const c = S.trip && S.trip.code; closeSheet(); if (c) { forget(c); goHome(); toast("已從這台裝置移除，旅行資料仍保留給其他人。"); } break; }
     case "open": { const j = joined().find(x => x.code === id); if (j) { render.scrolled = false; openTrip(j.code, j.key); } break; }
     case "trip-new": tripForm(null); break;
+    case "open-any": { const x = S.allTrips && S.allTrips.list.find(t => t.key === id); if (x) { remember(x.code, x.key, x.name || x.destination); render.scrolled = false; openTrip(x.code, x.key); } break; }
+    case "all-reload": S.allTrips = null; render(); break;
     case "owner-in":
       el.disabled = true;
-      try { await S.store.ownerSignIn(); toast("已登入"); }
+      try { await S.store.ownerSignIn(); S.allTrips = null; toast("已登入"); }
       catch (e) {
         console.error(e); const c = e && e.code || "";
         if (c.includes("operation-not-allowed")) toast("Firebase 的 Google 登入還沒開啟。");
         else if (!c.includes("popup-closed") && !c.includes("cancelled-popup")) toast("登入失敗，請稍後再試。");
       }
       render(); break;
-    case "owner-out": try { await S.store.ownerSignOut(); } catch (e) { console.error(e); } render(); break;
+    case "owner-out": S.allTrips = null; try { await S.store.ownerSignOut(); } catch (e) { console.error(e); } render(); break;
     case "owner-uid": { const o = S.store.owner(); if (!o) return; try { await navigator.clipboard.writeText(o.uid); toast("已複製 UID：" + o.uid); } catch (e) { toast("UID：" + o.uid); } break; }
     case "trip-edit": tripForm(S.trip); break;
     case "share": shareSheet(S.trip.code, ""); break;

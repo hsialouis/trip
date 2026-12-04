@@ -1,5 +1,5 @@
 // 資料層：有 Firebase 設定就用 Firestore（多人即時同步），否則用本機示範模式。
-import { CONFIG } from "./config.js?v=202612040703";
+import { CONFIG } from "./config.js?v=202612040734";
 
 const FB = "https://www.gstatic.com/firebasejs/12.19.0/";
 export const COLS = ["stops", "wishes", "expenses", "tasks"];
@@ -40,6 +40,11 @@ async function firebaseStore() {
     owner() {
       const u = auth.currentUser;
       return u && !u.isAnonymous ? { uid: u.uid, email: u.email || "" } : null;
+    },
+    // 只有擁有者能列出全部旅行（Firestore 規則的 list 也只允許擁有者 UID）。
+    async listTrips() {
+      const s = await fs.getDocs(fs.collection(db, "trips"));
+      return s.docs.map(d => ({ key: d.id, code: d.get("code") || "", name: d.get("name") || "", destination: d.get("destination") || "", start: d.get("start") || "" }));
     },
     async ownerSignIn() {
       await au.signInWithPopup(auth, new au.GoogleAuthProvider());
