@@ -1,8 +1,8 @@
-import { createStore, COLS } from "./store.js?v=202612040753";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040753";
-import { DEMO } from "./demo.js?v=202612040753";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040753";
-import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040753";
+import { createStore, COLS } from "./store.js?v=202612040756";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040756";
+import { DEMO } from "./demo.js?v=202612040756";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040756";
+import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040756";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -791,7 +791,7 @@ function takeoutSheet() {
     "勾選要放進這份清單的收藏，重複匯入只會加上新的地點。</p>" +
     field("f_tk", "Takeout 檔案", '<input type="file" id="f_tk" accept=".zip,.csv,.json,application/zip" multiple>') +
     '<div id="tkLists"></div>' +
-    (mapsEnabled() ? '<div class="checks"><label><input type="checkbox" id="f_geo" name="f_geo" value="1" checked>自動在地圖上定位地點</label></div>' : "") +
+    (mapsEnabled() ? regionField() + '<div class="checks"><label><input type="checkbox" id="f_geo" name="f_geo" value="1" checked>自動在地圖上定位地點</label></div>' : "") +
     '<div id="importStatus" class="hint" style="font-size:13px;color:var(--muted)"></div>',
     async fd => {
       if (!TK || !TK.length) { toast("請先選 Takeout 檔案。"); return false; }
@@ -815,13 +815,51 @@ function takeoutRows(lists) {
   const anyMatch = lists.some(l => words.some(w => l.name.includes(w)));
   return '<div class="field"><label>收藏清單（' + lists.length + '）</label><ul class="rows card tklists">' + lists.map((l, i) => {
     const s = saved.get(l.name);
-    const on = s ? !!s.on : (anyMatch ? words.some(w => l.name.includes(w)) : lists.length === 1);
+    const on = s ? !!s.on : (anyMatch ? words.some(w => l.name.includes(w)) : true);
     const kind = s ? s.kind : guessKind(l.name), vis = s ? !!s.visited : guessVisited(l.name);
     return '<li class="row tkrow"><label class="tkname"><input type="checkbox" name="tk_on" value="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(l.name) + '</span><span class="num">' + l.places.length + "</span></label>" +
       '<div class="tkopts"><select name="tk_kind_' + i + '" aria-label="' + esc(l.name) + ' 的類別">' + KINDS.map(([v, lb]) => '<option value="' + v + '"' + (v === kind ? " selected" : "") + ">" + lb + "</option>").join("") + "</select>" +
       '<label class="tkvis"><input type="checkbox" name="tk_vis_' + i + '" value="1"' + (vis ? " checked" : "") + ">代表去過了</label></div></li>";
   }).join("") + '</ul><div class="hint">勾過的設定會記在這份清單裡，下次匯入會沿用。</div></div>';
 }
+// 收藏清單按類型分（例如「想吃」混了各城市）時，只收目的地附近的地點
+function regionField() {
+  const t = S.trip || {}, tk = t.takeout || {};
+  const on = tk.region != null ? !!tk.region : !!t.destination;
+  const km = tk.km || 30;
+  return '<div class="field"><div class="checks"><label><input type="checkbox" id="f_region" name="f_region" value="1"' + (on ? " checked" : "") + (t.destination ? "" : " disabled") + ">只收「" + esc(t.destination || "目的地") + "」附近</label>" +
+    '<label>半徑 <input type="number" name="f_km" min="1" max="500" step="1" value="' + km + '" style="width:64px;padding:2px 6px"> 公里</label></div>' +
+    '<div class="hint">' + (t.destination ? "以目的地為中心，超過半徑的地點不會匯入。" : "這趟旅行沒填目的地，請先到「編輯旅行」填上。") + "每個地點第一次要先在地圖上找位置，之後會記在這台裝置。</div></div>";
+}
+const geoCache = {
+  get(k) { try { const v = JSON.parse(lsGet("geo:" + k) || "null"); return v && v.t > Date.now() - 180 * 864e5 ? v : null; } catch (e) { return null; } },
+  set(k, g) { lsSet("geo:" + k, JSON.stringify(Object.assign({ t: Date.now() }, g || { miss: 1 }))); }
+};
+// 不加位置偏好地找，避免連鎖店被「拉」到目的地附近的分店
+async function locateFree(p) {
+  const ck = p.gid || "n:" + p.name;
+  const c = geoCache.get(ck); if (c) return c.miss ? null : c;
+  let g = null;
+  try {
+    const list = await suggest(p.address ? p.name + " " + p.address : p.name, await newSession(), null);
+    if (list.length) { const r = await resolvePlace(list[0].pred); g = { lat: r.lat, lng: r.lng, placeId: r.placeId, place: r.name + (r.address ? "（" + r.address + "）" : "") }; }
+  } catch (e) { console.warn("locate", p.name, e); return null; }
+  geoCache.set(ck, g);
+  return g;
+}
+async function destCenter(dest) {
+  const c = geoCache.get("dest:" + dest); if (c && !c.miss) return c;
+  const list = await suggest(dest, await newSession(), null);
+  if (!list.length) return null;
+  const r = await resolvePlace(list[0].pred);
+  const g = { lat: r.lat, lng: r.lng }; geoCache.set("dest:" + dest, g); return g;
+}
+function km(a, b) {
+  const R = 6371, d = x => x * Math.PI / 180;
+  const h = Math.sin(d(b.lat - a.lat) / 2) ** 2 + Math.cos(d(a.lat)) * Math.cos(d(b.lat)) * Math.sin(d(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
 async function runTakeout(lists, fd, progress) {
   const sel = new Set(fd.getAll("tk_on").map(Number));
   const choice = lists.map((l, i) => ({ name: l.name, on: sel.has(i), kind: kindOf(fd.get("tk_kind_" + i))[0], visited: !!fd.get("tk_vis_" + i) }));
@@ -846,8 +884,16 @@ async function runTakeout(lists, fd, progress) {
     byName.set(norm(w.name), w);
   }
   const key = S.key, me0 = me(), now = Date.now(), dest = S.trip.destination || "";
-  let added = 0, marked = 0, same = 0, i = 0;
+  let added = 0, marked = 0, same = 0, far = 0, lost = 0, i = 0;
   const all = [...merged.values()];
+  const region = !!fd.get("f_region") && !!dest && mapsEnabled();
+  const radius = Math.min(500, Math.max(1, Number(fd.get("f_km")) || 30));
+  let center = null;
+  if (region) {
+    progress("找「" + dest + "」的位置…");
+    try { center = await destCenter(dest); } catch (e) { console.warn(e); }
+    if (!center) { progress(""); toast("找不到「" + dest + "」在地圖上的位置，請到「編輯旅行」把目的地寫清楚，或取消「只收附近」。"); return false; }
+  }
   try {
     for (const p of all) {
       i++;
@@ -857,9 +903,13 @@ async function runTakeout(lists, fd, progress) {
         else same++;
         continue;
       }
-      progress("加入中 " + i + "/" + all.length + "：" + p.name);
+      progress((region ? "檢查位置 " : "加入中 ") + i + "/" + all.length + "：" + p.name);
       let pos = p.lat != null ? { lat: p.lat, lng: p.lng, placeId: "" } : {};
-      if (!pos.lat && geo && mapsEnabled()) {
+      if (region) {
+        if (pos.lat == null) { const g = await locateFree(p); if (g) pos = { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place }; }
+        if (pos.lat == null) { lost++; continue; }
+        if (km(center, pos) > radius) { far++; continue; }
+      } else if (pos.lat == null && geo && mapsEnabled()) {
         try { const g = await geocode(p.address ? p.name + " " + p.address : p.name, dest, await newSession()); if (g) pos = { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place }; }
         catch (e) { console.warn("geocode", p.name, e); }
       }
@@ -870,13 +920,14 @@ async function runTakeout(lists, fd, progress) {
       added++;
     }
     const keep = ((S.trip.takeout && S.trip.takeout.lists) || []).filter(x => !choice.some(c => c.name === x.name));
-    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now } });
+    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now, region: !!fd.get("f_region"), km: radius } });
   } catch (e) {
     console.error(e); progress("");
     toast("匯入中途失敗，已加入的地點會保留。再匯入一次會從沒加到的繼續。");
     return false;
   }
-  toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : ""));
+  toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : "") +
+    (far ? "，" + far + " 個不在這區" : "") + (lost ? "，" + lost + " 個找不到位置所以略過" : ""));
   const k0 = all.find(p => p.kind); if (k0) S.wishKind = k0.kind;
   S.tab = "food"; history.replaceState(null, "", "#food");
   return true;
