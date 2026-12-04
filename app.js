@@ -1,8 +1,8 @@
-import { createStore, COLS } from "./store.js?v=202612040756";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040756";
-import { DEMO } from "./demo.js?v=202612040756";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040756";
-import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040756";
+import { createStore, COLS } from "./store.js?v=202612040808";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040808";
+import { DEMO } from "./demo.js?v=202612040808";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040808";
+import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040808";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -835,13 +835,13 @@ const geoCache = {
   get(k) { try { const v = JSON.parse(lsGet("geo:" + k) || "null"); return v && v.t > Date.now() - 180 * 864e5 ? v : null; } catch (e) { return null; } },
   set(k, g) { lsSet("geo:" + k, JSON.stringify(Object.assign({ t: Date.now() }, g || { miss: 1 }))); }
 };
-// 不加位置偏好地找，避免連鎖店被「拉」到目的地附近的分店
+// 用收藏網址解出的大約位置當搜尋偏好（沒有就不加偏好），避免連鎖店被「拉」到目的地附近的分店
 async function locateFree(p) {
   const ck = p.gid || "n:" + p.name;
   const c = geoCache.get(ck); if (c) return c.miss ? null : c;
   let g = null;
   try {
-    const list = await suggest(p.address ? p.name + " " + p.address : p.name, await newSession(), null);
+    const list = await suggest(p.address ? p.name + " " + p.address : p.name, await newSession(), p.approx || null);
     if (list.length) { const r = await resolvePlace(list[0].pred); g = { lat: r.lat, lng: r.lng, placeId: r.placeId, place: r.name + (r.address ? "（" + r.address + "）" : "") }; }
   } catch (e) { console.warn("locate", p.name, e); return null; }
   geoCache.set(ck, g);
@@ -873,8 +873,10 @@ async function runTakeout(lists, fd, progress) {
     for (const p of l.places) {
       const k = p.key || "n:" + norm(p.name);
       const m = merged.get(k);
-      if (m) { m.done = m.done || c.visited; if (!m.lists.includes(l.name)) m.lists.push(l.name); if (!m.note && p.note) m.note = p.note; }
-      else merged.set(k, Object.assign({}, p, { gid: p.key, kind: c.kind, done: c.visited, lists: [l.name] }));
+      if (m) {
+        m.done = m.done || c.visited; if (!m.lists.includes(l.name)) m.lists.push(l.name); if (!m.note && p.note) m.note = p.note;
+        if (m.lat == null && p.lat != null) Object.assign(m, { lat: p.lat, lng: p.lng, address: p.address || m.address });
+      } else merged.set(k, Object.assign({}, p, { gid: p.key, kind: c.kind, done: c.visited, lists: [l.name] }));
     }
   });
   const byGid = new Map(), byUrl = new Map(), byName = new Map();
@@ -884,39 +886,61 @@ async function runTakeout(lists, fd, progress) {
     byName.set(norm(w.name), w);
   }
   const key = S.key, me0 = me(), now = Date.now(), dest = S.trip.destination || "";
-  let added = 0, marked = 0, same = 0, far = 0, lost = 0, i = 0;
-  const all = [...merged.values()];
+  let added = 0, marked = 0, same = 0, far = 0, lost = 0;
   const region = !!fd.get("f_region") && !!dest && mapsEnabled();
   const radius = Math.min(500, Math.max(1, Number(fd.get("f_km")) || 30));
-  let center = null;
-  if (region) {
-    progress("找「" + dest + "」的位置…");
-    try { center = await destCenter(dest); } catch (e) { console.warn(e); }
-    if (!center) { progress(""); toast("找不到「" + dest + "」在地圖上的位置，請到「編輯旅行」把目的地寫清楚，或取消「只收附近」。"); return false; }
-  }
+  let add = [];
   try {
-    for (const p of all) {
-      i++;
+    // 1. 已經在清單裡的：只補「去過了」
+    const todo = [];
+    for (const p of merged.values()) {
       const old = (p.gid && byGid.get(p.gid)) || (p.url && byUrl.get(p.url)) || byName.get(norm(p.name));
-      if (old) {
-        if (p.done && !old.done) { progress("更新 " + i + "/" + all.length + "：" + p.name); await S.store.update(key, "wishes", old.id, { done: true }); marked++; }
-        else same++;
-        continue;
-      }
-      progress((region ? "檢查位置 " : "加入中 ") + i + "/" + all.length + "：" + p.name);
-      let pos = p.lat != null ? { lat: p.lat, lng: p.lng, placeId: "" } : {};
-      if (region) {
-        if (pos.lat == null) { const g = await locateFree(p); if (g) pos = { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place }; }
-        if (pos.lat == null) { lost++; continue; }
-        if (km(center, pos) > radius) { far++; continue; }
-      } else if (pos.lat == null && geo && mapsEnabled()) {
-        try { const g = await geocode(p.address ? p.name + " " + p.address : p.name, dest, await newSession()); if (g) pos = { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place }; }
-        catch (e) { console.warn("geocode", p.name, e); }
-      }
-      await S.store.add(key, "wishes", Object.assign({ lat: null, lng: null, placeId: "", place: p.address || "" }, pos, {
+      if (!old) { todo.push(p); continue; }
+      if (p.done && !old.done) { progress("標記去過：" + p.name); await S.store.update(key, "wishes", old.id, { done: true }); marked++; }
+      else same++;
+    }
+    // 2. 只收附近：先用已知座標或網址裡的大約位置粗篩（不用查地圖），範圍內的再查精確位置
+    add = todo;
+    if (region) {
+      progress("找「" + dest + "」的位置…");
+      let center = null;
+      try { center = await destCenter(dest); } catch (e) { console.warn(e); }
+      if (!center) { progress(""); toast("找不到「" + dest + "」在地圖上的位置，請到「編輯旅行」把目的地寫清楚，或取消「只收附近」。"); return false; }
+      const near = todo.filter(p => {
+        const at = p.lat != null ? p : p.approx;
+        if (at && km(center, at) > radius + (p.lat != null ? 0 : 25)) { far++; return false; }
+        return true;
+      });
+      const need = near.filter(p => p.lat == null);
+      let n = 0;
+      await pool(need, 4, async p => {
+        const g = await locateFree(p);
+        if (g) Object.assign(p, { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place });
+        progress("找位置 " + (++n) + "/" + need.length + "：" + p.name);
+      });
+      add = near.filter(p => {
+        if (p.lat == null) { lost++; return false; }
+        if (km(center, p) > radius) { far++; return false; }
+        return true;
+      });
+    } else if (geo && mapsEnabled()) {
+      const need = todo.filter(p => p.lat == null);
+      let n = 0;
+      await pool(need, 4, async p => {
+        const g = await locateFree(p);
+        if (g) Object.assign(p, { lat: g.lat, lng: g.lng, placeId: g.placeId, place: g.place });
+        progress("找位置 " + (++n) + "/" + need.length + "：" + p.name);
+      });
+    }
+    // 3. 寫進清單
+    let i = 0;
+    for (const p of add) {
+      progress("加入中 " + (++i) + "/" + add.length + "：" + p.name);
+      await S.store.add(key, "wishes", {
         kind: p.kind, name: p.name.slice(0, 80), note: p.note.slice(0, 600), url: /^https?:\/\//.test(p.url) ? p.url.slice(0, 500) : "",
+        place: p.place || p.address || "", lat: p.lat != null ? p.lat : null, lng: p.lng != null ? p.lng : null, placeId: p.placeId || "",
         gid: p.gid || "", src: "Google 地圖：" + p.lists.join("、"), votes: me0 ? [me0] : [], done: p.done, by: me0, createdAt: now + i
-      }));
+      });
       added++;
     }
     const keep = ((S.trip.takeout && S.trip.takeout.lists) || []).filter(x => !choice.some(c => c.name === x.name));
@@ -928,9 +952,13 @@ async function runTakeout(lists, fd, progress) {
   }
   toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : "") +
     (far ? "，" + far + " 個不在這區" : "") + (lost ? "，" + lost + " 個找不到位置所以略過" : ""));
-  const k0 = all.find(p => p.kind); if (k0) S.wishKind = k0.kind;
+  const k0 = add.find(p => p.kind); if (k0) S.wishKind = k0.kind;
   S.tab = "food"; history.replaceState(null, "", "#food");
   return true;
+}
+async function pool(items, n, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
 }
 
 // 地址或已含行政區的文字不加目的地；找不到時改用原文、再不加位置偏好重試
