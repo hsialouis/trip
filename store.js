@@ -1,5 +1,5 @@
 // 資料層：有 Firebase 設定就用 Firestore（多人即時同步），否則用本機示範模式。
-import { CONFIG } from "./config.js?v=202612040734";
+import { CONFIG } from "./config.js?v=202612040737";
 
 const FB = "https://www.gstatic.com/firebasejs/12.19.0/";
 export const COLS = ["stops", "wishes", "expenses", "tasks"];
@@ -44,7 +44,7 @@ async function firebaseStore() {
     // 只有擁有者能列出全部旅行（Firestore 規則的 list 也只允許擁有者 UID）。
     async listTrips() {
       const s = await fs.getDocs(fs.collection(db, "trips"));
-      return s.docs.map(d => ({ key: d.id, code: d.get("code") || "", name: d.get("name") || "", destination: d.get("destination") || "", start: d.get("start") || "" }));
+      return s.docs.map(d => ({ key: d.id, code: d.get("code") || "", name: d.get("name") || "", destination: d.get("destination") || "", start: d.get("start") || "", pw: d.get("pw") || "" }));
     },
     async ownerSignIn() {
       await au.signInWithPopup(auth, new au.GoogleAuthProvider());
@@ -70,14 +70,24 @@ async function firebaseStore() {
     del: (k, n, id) => fs.deleteDoc(docRef(k, n, id)),
     vote: (k, id, name, on) =>
       fs.updateDoc(docRef(k, "wishes", id), { votes: on ? fs.arrayUnion(name) : fs.arrayRemove(name) }),
-    async deleteTrip(k) {
+    deleteTrip,
+    // 重設密碼：整趟旅行（含所有子集合）複製到新的 ID，再刪掉舊的。只有擁有者能建立新 ID。
+    async moveTrip(oldK, newK, doc) {
+      await fs.setDoc(tripRef(newK), doc);
       for (const n of COLS) {
-        const s = await fs.getDocs(colRef(k, n));
-        for (const d of s.docs) await fs.deleteDoc(d.ref);
+        const s = await fs.getDocs(colRef(oldK, n));
+        for (const d of s.docs) await fs.setDoc(docRef(newK, n, d.id), d.data());
       }
-      await fs.deleteDoc(tripRef(k));
+      await deleteTrip(oldK);
     }
   };
+  async function deleteTrip(k) {
+    for (const n of COLS) {
+      const s = await fs.getDocs(colRef(k, n));
+      for (const d of s.docs) await fs.deleteDoc(d.ref);
+    }
+    await fs.deleteDoc(tripRef(k));
+  }
 }
 
 // ---------- 示範模式：資料存在這台裝置 ----------
@@ -117,6 +127,7 @@ function localStore() {
       w.votes = [...v]; save();
     },
     async deleteTrip(k) { delete data.trips[k]; save(); },
+    async moveTrip(oldK, newK, doc) { data.trips[newK] = { doc: clone(doc), cols: clone(T(oldK).cols) }; delete data.trips[oldK]; save(); },
     async seed(k, trip, cols) {
       data.trips[k] = { doc: clone(trip), cols: { stops: {}, wishes: {}, expenses: {}, tasks: {} } };
       for (const n of Object.keys(cols)) cols[n].forEach(d => { data.trips[k].cols[n][newId()] = clone(d); });
