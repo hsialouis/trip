@@ -1,7 +1,7 @@
-import { createStore, COLS } from "./store.js?v=202612040734";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040734";
-import { DEMO } from "./demo.js?v=202612040734";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040734";
+import { createStore, COLS } from "./store.js?v=202612040737";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040737";
+import { DEMO } from "./demo.js?v=202612040737";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040737";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -247,7 +247,7 @@ function allTrips() {
   if (A.err) return '<div class="section-head"><h2>所有旅行</h2></div><p class="ownerline">' + esc(A.err) + '　<button class="linkbtn" data-act="all-reload">重試</button></p>';
   const list = A.list.slice().sort((a, b) => (b.start || "").localeCompare(a.start || ""));
   return '<div class="section-head"><h2>所有旅行（' + list.length + '）</h2></div>' + (list.length ? '<div class="tripcards">' + list.map(x =>
-    '<button class="card tripcard" data-act="open-any" data-id="' + esc(x.key) + '"><span><span class="n">' + esc(x.name || x.destination || x.code) + '</span><br><span class="s">代碼 ' + esc(x.code) + (x.start ? "・" + esc(x.start) : "") + '</span></span><span class="maplink">打開 →</span></button>').join("") + "</div>" : '<p class="ownerline">還沒有旅行。</p>');
+    '<button class="card tripcard" data-act="open-any" data-id="' + esc(x.key) + '"><span><span class="n">' + esc(x.name || x.destination || x.code) + '</span><br><span class="s">代碼 ' + esc(x.code) + (x.start ? "・" + esc(x.start) : "") + (x.pw ? "・密碼 " + esc(x.pw) : "") + '</span></span><span class="maplink">打開 →</span></button>').join("") + "</div>" : '<p class="ownerline">還沒有旅行。</p>');
 }
 async function loadAllTrips() {
   if (loadAllTrips.busy) return; loadAllTrips.busy = true;
@@ -524,7 +524,7 @@ function tripForm(t) {
       if (isNew) {
         const pw = fd.get("f_pw"); if (pw.length < 4) { toast("密碼至少 4 個字。"); return false; }
         const code = newCode(); const key = await tripKey(code, pw);
-        data.code = code; data.createdAt = Date.now();
+        data.code = code; data.pw = pw; data.createdAt = Date.now();
         const ok = await write(() => S.store.setTrip(key, data));
         if (ok) { remember(code, key, data.name || data.destination); S.tab = "plan"; history.replaceState(null, "", "#plan"); openTrip(code, key); setTimeout(() => shareSheet(code, pw), 400); }
         return ok;
@@ -546,9 +546,29 @@ function shareSheet(code, pw) {
   const url = shareURL(code);
   openSheet("分享給同行的人",
     field("s_url", "分享網址", '<div class="copyrow">' + inp("s_url", url, "readonly") + '<button type="button" class="btn" data-act="copy">複製</button></div>') +
-    (pw ? field("s_pw", "旅行密碼", inp("s_pw", pw, "readonly"), "建議網址和密碼分開傳。") : '<p style="margin:0;font-size:14px;color:var(--muted)">密碼請另外告訴對方。忘記密碼的話，只能請已加入的人看自己當初記下的密碼。</p>') +
+    (pw ? field("s_pw", "旅行密碼", inp("s_pw", pw, "readonly"), "建議網址和密碼分開傳。") : '<p style="margin:0;font-size:14px;color:var(--muted)">密碼請另外告訴對方。忘記密碼的話，只能請已加入的人看自己當初記下的密碼' + (isOwner() ? "，或按下面的「重設密碼」換一組新的" : "") + '。</p>') +
+    (isOwner() ? '<button type="button" class="btn block" data-act="pw-reset">重設密碼</button>' : "") +
     (navigator.share ? '<button type="button" class="btn block" data-act="native-share">用其他 App 分享網址…</button>' : ""),
     null, null, { noFocus: true });
+}
+const isOwner = () => !!(S.store && S.store.owner());
+function resetSheet() {
+  const t = S.trip; if (!t) return;
+  openSheet("重設密碼",
+    field("r_pw", "新的旅行密碼", inp("r_pw", "", 'required minlength="4" maxlength="40" autocomplete="new-password"'), "至少 4 個字。代碼不變；已加入的人要用新密碼重新加入一次。") +
+    '<p style="margin:0;font-size:14px;color:var(--muted)">會把行程、候選清單、分帳和行前清單整份搬到新密碼底下，再刪掉舊的。</p>',
+    async fd => {
+      const pw = String(fd.get("r_pw") || ""); if (pw.length < 4) { toast("密碼至少 4 個字。"); return false; }
+      const code = t.code, oldKey = S.key, newKey = await tripKey(code, pw);
+      if (newKey === oldKey) { toast("這就是原本的密碼。"); return false; }
+      const doc = Object.assign({}, t, { pw }); delete doc.id;
+      subs.forEach(u => { try { u(); } catch (e) {} }); subs = [];  // 停止監聽舊的，免得刪除時被當成「旅行不存在」
+      toast("搬移中，請稍候…");
+      const ok = await write(() => S.store.moveTrip(oldKey, newKey, doc));
+      if (ok) { remember(code, newKey, t.name || t.destination); setTimeout(() => shareSheet(code, pw), 400); }
+      openTrip(code, ok ? newKey : oldKey);
+      return ok;
+    }, null, { saveLabel: "重設" });
 }
 function stopForm(x) {
   const t = S.trip; x = x || { date: S.day || "", time: "" }; const isNew = !x.id;
@@ -868,7 +888,8 @@ document.addEventListener("click", async ev => {
     case "owner-out": S.allTrips = null; try { await S.store.ownerSignOut(); } catch (e) { console.error(e); } render(); break;
     case "owner-uid": { const o = S.store.owner(); if (!o) return; try { await navigator.clipboard.writeText(o.uid); toast("已複製 UID：" + o.uid); } catch (e) { toast("UID：" + o.uid); } break; }
     case "trip-edit": tripForm(S.trip); break;
-    case "share": shareSheet(S.trip.code, ""); break;
+    case "share": shareSheet(S.trip.code, S.trip.pw || ""); break;
+    case "pw-reset": resetSheet(); break;
     case "import": importSheet(); break;
     case "copy": { const u = $("#s_url"); try { await navigator.clipboard.writeText(u.value); toast("已複製網址"); } catch (e) { u.select(); toast("請長按選取後複製"); } break; }
     case "native-share": try { await navigator.share({ title: (S.trip && S.trip.name) || "旅行共編手帳", url: $("#s_url").value }); } catch (e) {} break;
