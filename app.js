@@ -1,8 +1,8 @@
-import { createStore, COLS } from "./store.js?v=202612040819";
-import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040819";
-import { DEMO } from "./demo.js?v=202612040819";
-import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040819";
-import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040819";
+import { createStore, COLS } from "./store.js?v=202612040843";
+import { TripMap, mapsEnabled, newSession, suggest, resolvePlace } from "./map.js?v=202612040843";
+import { DEMO } from "./demo.js?v=202612040843";
+import { aiEnabled, generateJSON, aiErrorMessage } from "./ai.js?v=202612040843";
+import { readTakeout, placeKey, guessKind, guessVisited } from "./takeout.js?v=202612040843";
 
 const TABS = [["plan", "行程"], ["food", "候選清單"], ["money", "分帳"], ["prep", "行前清單"]];
 const KINDS = [["play", "景點", "var(--accent)", "去過了"], ["eat", "美食", "var(--warn)", "吃過了"], ["buy", "購物", "var(--buy)", "買到了"], ["stay", "住宿", "var(--good)", "已訂"]];
@@ -836,7 +836,13 @@ function regionField() {
   const km = tk.km || 30;
   return '<div class="field"><div class="checks"><label><input type="checkbox" id="f_region" name="f_region" value="1"' + (on ? " checked" : "") + (t.destination ? "" : " disabled") + ">只收「" + esc(t.destination || "目的地") + "」附近</label>" +
     '<label>半徑 <input type="number" name="f_km" min="1" max="500" step="1" value="' + km + '" style="width:64px;padding:2px 6px"> 公里</label></div>' +
-    '<div class="hint">' + (t.destination ? "以目的地為中心，超過半徑的地點不會匯入。" : "這趟旅行沒填目的地，請先到「編輯旅行」填上。") + "每個地點第一次要先在地圖上找位置，之後會記在這台裝置。</div></div>";
+    '<div class="hint">' + (t.destination ? "以目的地為中心，超過半徑的地點不會匯入。" : "這趟旅行沒填目的地，請先到「編輯旅行」填上。") + "每個地點第一次要先在地圖上找位置，之後會記在這台裝置。</div></div>" +
+    field("f_areas", "只收這些區（選填）", inp("f_areas", (tk.areas || []).join("、"), 'maxlength="200" placeholder="例如：板橋、中和、永和"'), "用地址比對，留空就不篩。可以和上面的半徑一起用，半徑先篩掉遠的，比較快。");
+}
+// 「板橋」比對「板橋區」「板橋市」…；已經寫到區、市的就照原文比對
+function areaMatch(addr, areas) {
+  const a = String(addr || "").replace(/臺/g, "台");
+  return areas.some(k => /[區市鄉鎮縣里路街]$/.test(k) ? a.includes(k) : ["區", "市", "鄉", "鎮"].some(x => a.includes(k + x)));
 }
 const geoCache = {
   get(k) { try { const v = JSON.parse(lsGet("geo:" + k) || "null"); return v && v.t > Date.now() - 180 * 864e5 ? v : null; } catch (e) { return null; } },
@@ -896,7 +902,8 @@ async function runTakeout(lists, fd, progress) {
   let added = 0, marked = 0, same = 0, far = 0, lost = 0;
   const region = !!fd.get("f_region") && !!dest && mapsEnabled();
   const radius = Math.min(500, Math.max(1, Number(fd.get("f_km")) || 30));
-  let add = [];
+  const areas = splitNames(String(fd.get("f_areas") || "").replace(/臺/g, "台")).slice(0, 30);
+  let add = [], other = 0;
   try {
     // 1. 已經在清單裡的：只補「去過了」
     const todo = [], ups = [];
@@ -939,6 +946,21 @@ async function runTakeout(lists, fd, progress) {
         progress("找位置 " + (++n) + "/" + need.length + "：" + p.name);
       });
     }
+    // 2b. 只收這些區：用地址比對，沒有地址的先查一次地圖（結果會記在這台裝置）
+    if (areas.length && mapsEnabled()) {
+      const need = add.filter(p => !p.place && !p.address);
+      let n = 0;
+      await pool(need, 4, async p => {
+        const g = await locateFree(p);
+        if (g) { Object.assign(p, { place: g.place }); if (p.lat == null) Object.assign(p, { lat: g.lat, lng: g.lng, placeId: g.placeId }); }
+        progress("找地址 " + (++n) + "/" + need.length + "：" + p.name);
+      });
+      add = add.filter(p => {
+        if (!p.place && !p.address) { lost++; return false; }
+        if (!areaMatch(p.address || p.place, areas)) { other++; return false; }
+        return true;
+      });
+    }
     // 3. 寫進清單（一批一批寫，畫面不會每加一個就重畫一次）
     const docs = add.map((p, i) => ({
       kind: p.kind, name: p.name.slice(0, 80), note: p.note.slice(0, 600), url: /^https?:\/\//.test(p.url) ? p.url.slice(0, 500) : "",
@@ -948,14 +970,14 @@ async function runTakeout(lists, fd, progress) {
     await S.store.bulk(key, "wishes", docs, ups, (n, total) => progress("寫入中 " + n + "/" + total));
     added = docs.length;
     const keep = ((S.trip.takeout && S.trip.takeout.lists) || []).filter(x => !choice.some(c => c.name === x.name));
-    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now, region: !!fd.get("f_region"), km: radius } });
+    await S.store.updateTrip(key, { takeout: { lists: keep.concat(choice), at: now, region: !!fd.get("f_region"), km: radius, areas } });
   } catch (e) {
     console.error(e); progress("");
     toast("匯入中途失敗，已加入的地點會保留。再匯入一次會從沒加到的繼續。");
     return false;
   }
   toast("新增 " + added + " 個地點" + (marked ? "，標記去過 " + marked + " 個" : "") + (same ? "，" + same + " 個已經有了" : "") +
-    (far ? "，" + far + " 個不在這區" : "") + (lost ? "，" + lost + " 個找不到位置所以略過" : ""));
+    (far ? "，" + far + " 個不在這區" : "") + (other ? "，" + other + " 個不在「" + areas.join("、") + "」" : "") + (lost ? "，" + lost + " 個找不到位置所以略過" : ""));
   const k0 = add.find(p => p.kind); if (k0) S.wishKind = k0.kind;
   S.tab = "food"; history.replaceState(null, "", "#food");
   return true;

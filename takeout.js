@@ -127,7 +127,8 @@ const COLS = {
   note: ["note", "筆記", "笔记", "メモ"],
   url: ["url", "網址", "网址"],
   tags: ["tags", "標籤", "标签", "タグ"],
-  comment: ["comment", "留言", "评论", "コメント"]
+  comment: ["comment", "留言", "评论", "コメント"],
+  address: ["address", "地址"]
 };
 function jsonPlaces(d) {
   return d.features.map(ft => {
@@ -151,12 +152,12 @@ export function listsFromFiles(files) {
       let iu = col("url");
       if (iu < 0) iu = rows[1] ? rows.slice(1).reduce((best, r) => best >= 0 ? best : r.findIndex(c => /^https?:\/\//.test(c.trim())), -1) : -1;
       if (iu < 0) continue;
-      const it = Math.max(0, col("title")), io = col("note"), ic = col("comment"), ig = col("tags");
+      const it = Math.max(0, col("title")), io = col("note"), ic = col("comment"), ig = col("tags"), ia = col("address");
       const places = rows.slice(1).map(r => {
         const url = (r[iu] || "").trim();
         const note = [io >= 0 ? r[io] : "", ic >= 0 ? r[ic] : "", ig >= 0 && r[ig] ? "#" + r[ig] : ""].map(x => (x || "").trim()).filter(Boolean).join("\n");
         const c = coordsFromURL(url);
-        return { name: ((r[it] || "").trim() || nameFromURL(url)), note, url, key: placeKey(url), lat: c ? c.lat : null, lng: c ? c.lng : null, address: "", approx: approxFromURL(url) };
+        return { name: ((r[it] || "").trim() || nameFromURL(url)), note, url, key: placeKey(url), lat: c ? c.lat : null, lng: c ? c.lng : null, address: ia >= 0 ? (r[ia] || "").trim() : "", approx: approxFromURL(url) };
       }).filter(x => (x.name || x.url) && (x.key || x.lat != null || /google\.[^/]+\/maps|maps\.google\./.test(x.url)));
       if (places.length) lists.push({ name: baseName(f.name), file: f.name, places });
     } else if (/\.json$/i.test(f.name)) {
